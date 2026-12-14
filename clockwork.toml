@@ -1,0 +1,42 @@
+locale = "en"
+pam_service = "decklock"
+theme_preset = "classic"
+idle_enabled = false
+window_decorations = false
+
+[clockwork]
+# clock_font = "DejaVu Sans" # font family and optional style
+# gears_idle = false # move gears only in response to input
+# waves_idle = false # move waves only in response to input
+animation_output = "DP-2" # animate just one named output
+render_scale = 1.0 # 1.0 uses native resolution
+layer_order = ["background-cogs", "waves", "rear-cogs", "cogs"] # back to front
+cog_style = "wireframe" # "wireframe" or "metal"
+# wire_color = "#a9c5d4"
+wire_palette = true
+max_fps = 144 # 1–240
+mode = "cogs" # mix, waves, or cogs
+# wallpaper = "/path/to/wallpaper.png"
+wallpaper_opacity = 0.32 # 0.0–1.0, used when a wallpaper is set
+
+[clockwork.elements]
+background_cogs = true
+waves = false
+cogs = true
+rear_cogs = true
+gear_glow = true
+dial = true
+clock = true
+date = true
+
+[clockwork.colors]
+background_top = "#090a10"
+background_bottom = "#1b1314"
+wave_low = "#a58d74"
+wave_mid = "#c8b294"
+wave_high = "#e6d0ad"
+gear_warm = "#ff8747"
+gear_cool = "#52d9f0"
+denied = "#ff5e4f"
+clock = "#ffffff"
+date = "#f4edef"

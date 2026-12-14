@@ -1,0 +1,806 @@
+diff --git a/src/animation.rs b/src/animation.rs
+index a586115..60f42b7 100644
+--- a/src/animation.rs
++++ b/src/animation.rs
+@@ -90,7 +90,7 @@ fn parse_color(color: &str) -> Result<(f64, f64, f64), String> {
+ /// a microsecond and render every third tick, which is 20 FPS for a 30 FPS limit.
+ /// The deadline advances by whole periods so the remainder accumulates, which is
+ /// what keeps rates the clock cannot divide evenly (24 on 60 Hz) on average.
+-fn due(now: i64, next: i64, tick: i64, fps: u32) -> Option<i64> {
++pub(crate) fn due(now: i64, next: i64, tick: i64, fps: u32) -> Option<i64> {
+     let period = 1_000_000 / fps.max(1) as i64;
+     if now + tick.clamp(0, period) / 2 < next {
+         return None;
+diff --git a/src/config.rs b/src/config.rs
+index 5b4cd85..1ed392c 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
+ #[derive(Debug, Clone, Deserialize, Serialize)]
+ #[serde(default, deny_unknown_fields)]
+ pub struct Config {
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub clockwork: Option<Clockwork>,
+     pub procedurals: crate::procedural::Presets,
+     #[serde(skip_serializing)]
+     pub animation: crate::animation::Animation,
+@@ -35,6 +37,185 @@ pub struct Config {
+     pub login: LoginAppearance,
+ }
+ 
++#[derive(Debug, Clone, Deserialize, Serialize)]
++#[serde(default, deny_unknown_fields)]
++pub struct Clockwork {
++    pub max_fps: u32,
++    pub clock_font: Option<String>,
++    pub gears_idle: bool,
++    pub waves_idle: bool,
++    pub render_scale: f64,
++    pub animation_output: Option<String>,
++    pub layer_order: [SceneLayer; 4],
++    pub cog_style: CogStyle,
++    pub wire_palette: bool,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub wire_color: Option<ClockworkColor>,
++    pub mode: ClockworkMode,
++    pub wallpaper: Option<PathBuf>,
++    pub wallpaper_opacity: f64,
++    pub elements: ClockworkElements,
++    pub colors: ClockworkColors,
++}
++
++impl Default for Clockwork {
++    fn default() -> Self {
++        Self {
++            max_fps: 60,
++            clock_font: None,
++            gears_idle: true,
++            waves_idle: true,
++            render_scale: 0.67,
++            animation_output: None,
++            layer_order: [
++                SceneLayer::BackgroundCogs,
++                SceneLayer::Waves,
++                SceneLayer::RearCogs,
++                SceneLayer::Cogs,
++            ],
++            cog_style: CogStyle::Metal,
++            wire_palette: false,
++            wire_color: None,
++            mode: ClockworkMode::Mix,
++            wallpaper: None,
++            wallpaper_opacity: 0.32,
++            elements: ClockworkElements::default(),
++            colors: ClockworkColors::default(),
++        }
++    }
++}
++
++impl Clockwork {
++    pub(crate) fn waves(&self) -> bool {
++        self.elements.waves && !matches!(self.mode, ClockworkMode::Cogs)
++    }
++
++    pub(crate) fn cogs(&self) -> bool {
++        self.elements.cogs && !matches!(self.mode, ClockworkMode::Waves)
++    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum SceneLayer {
++    BackgroundCogs,
++    Waves,
++    RearCogs,
++    Cogs,
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum CogStyle {
++    Metal,
++    Wireframe,
++}
++
++#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum ClockworkMode {
++    Waves,
++    Cogs,
++    Mix,
++}
++
++#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
++#[serde(default, deny_unknown_fields)]
++pub struct ClockworkElements {
++    pub waves: bool,
++    pub cogs: bool,
++    pub rear_cogs: bool,
++    pub background_cogs: bool,
++    pub gear_glow: bool,
++    pub dial: bool,
++    pub clock: bool,
++    pub date: bool,
++}
++
++impl Default for ClockworkElements {
++    fn default() -> Self {
++        Self {
++            waves: true,
++            cogs: true,
++            rear_cogs: true,
++            background_cogs: true,
++            gear_glow: true,
++            dial: true,
++            clock: true,
++            date: true,
++        }
++    }
++}
++
++#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
++#[serde(try_from = "String", into = "String")]
++pub struct ClockworkColor([u8; 3]);
++
++impl TryFrom<String> for ClockworkColor {
++    type Error = &'static str;
++
++    fn try_from(value: String) -> Result<Self, Self::Error> {
++        const ERROR: &str = "Clockwork colors must use #RRGGBB";
++        let hex = value
++            .strip_prefix('#')
++            .filter(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
++            .ok_or(ERROR)?;
++        let channel = |start| u8::from_str_radix(&hex[start..start + 2], 16).map_err(|_| ERROR);
++        Ok(Self([channel(0)?, channel(2)?, channel(4)?]))
++    }
++}
++
++impl From<ClockworkColor> for String {
++    fn from(color: ClockworkColor) -> Self {
++        let [red, green, blue] = color.0;
++        format!("#{red:02x}{green:02x}{blue:02x}")
++    }
++}
++
++impl ClockworkColor {
++    pub(crate) fn rgb(self) -> (f64, f64, f64) {
++        let [red, green, blue] = self.0.map(|value| f64::from(value) / 255.);
++        (red, green, blue)
++    }
++
++    pub(crate) fn pango(self) -> (u16, u16, u16) {
++        let [red, green, blue] = self.0.map(|value| u16::from(value) * 257);
++        (red, green, blue)
++    }
++}
++
++#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
++#[serde(default, deny_unknown_fields)]
++pub struct ClockworkColors {
++    pub background_top: ClockworkColor,
++    pub background_bottom: ClockworkColor,
++    pub wave_low: ClockworkColor,
++    pub wave_mid: ClockworkColor,
++    pub wave_high: ClockworkColor,
++    pub gear_warm: ClockworkColor,
++    pub gear_cool: ClockworkColor,
++    pub denied: ClockworkColor,
++    pub clock: ClockworkColor,
++    pub date: ClockworkColor,
++}
++
++impl Default for ClockworkColors {
++    fn default() -> Self {
++        Self {
++            background_top: ClockworkColor([9, 10, 16]),
++            background_bottom: ClockworkColor([27, 19, 20]),
++            wave_low: ClockworkColor([165, 141, 116]),
++            wave_mid: ClockworkColor([200, 178, 148]),
++            wave_high: ClockworkColor([230, 208, 173]),
++            gear_warm: ClockworkColor([255, 135, 71]),
++            gear_cool: ClockworkColor([82, 217, 240]),
++            denied: ClockworkColor([255, 94, 79]),
++            clock: ClockworkColor([255, 255, 255]),
++            date: ClockworkColor([244, 237, 239]),
++        }
++    }
++}
++
+ /// What the login shows when it does not mirror the lock screen.
+ #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+ #[serde(default, deny_unknown_fields)]
+@@ -65,6 +246,7 @@ impl Default for LoginAppearance {
+ impl Default for Config {
+     fn default() -> Self {
+         Self {
++            clockwork: None,
+             procedurals: Default::default(),
+             animation: Default::default(),
+             idle_animation: Default::default(),
+@@ -184,6 +366,13 @@ impl Config {
+         Ok(config)
+     }
+     pub fn resolve_paths(&mut self, base: &Path) {
++        if let Some(path) = self
++            .clockwork
++            .as_mut()
++            .and_then(|scene| scene.wallpaper.as_mut())
++        {
++            *path = resolve(base, path);
++        }
+         for path in [
+             &mut self.theme,
+             &mut self.background,
+@@ -236,6 +425,24 @@ impl Config {
+     }
+ 
+     pub fn validate(&self) -> Result<(), String> {
++        if let Some(clockwork) = &self.clockwork {
++            if !(0.25..=1.).contains(&clockwork.render_scale) {
++                return Err("clockwork.render_scale must be between 0.25 and 1".into());
++            }
++            for (index, layer) in clockwork.layer_order.iter().enumerate() {
++                if clockwork.layer_order[..index].contains(layer) {
++                    return Err(
++                        "clockwork.layer_order must list each of the four layers once".into(),
++                    );
++                }
++            }
++            if !(1..=240).contains(&clockwork.max_fps) {
++                return Err("clockwork.max_fps must be between 1 and 240".into());
++            }
++            if !(0. ..=1.).contains(&clockwork.wallpaper_opacity) {
++                return Err("clockwork.wallpaper_opacity must be between 0 and 1".into());
++            }
++        }
+         if self.media_library.as_ref().is_some_and(|p| {
+             p.as_os_str().is_empty() || p.to_string_lossy().starts_with("procedural:")
+         }) {
+diff --git a/src/lock/wayland.rs b/src/lock/wayland.rs
+index b09c80a..4d58f4c 100644
+--- a/src/lock/wayland.rs
++++ b/src/lock/wayland.rs
+@@ -60,7 +60,12 @@ pub(super) fn configure(
+         let Some(app) = app.upgrade() else {
+             return;
+         };
+-        let view = ui::build(&app, settings.clone(), submit.clone());
++        let view = ui::build_for_output(
++            &app,
++            settings.clone(),
++            submit.clone(),
++            monitor.connector().as_deref(),
++        );
+         let window = view.window.clone();
+         views.borrow_mut().push(view);
+         let views = views.clone();
+diff --git a/src/main.rs b/src/main.rs
+index 9ecde74..5a3868f 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -260,6 +260,10 @@ fn run(args: Args) -> Result<(), String> {
+                 .join("scc/daemon.socket"),
+         );
+     }
++    let ring_only = config.clockwork.is_some() && !args.greeter;
++    if ring_only {
++        config.controller_socket = None;
++    }
+     let mut theme = config::Theme::from_config(&config)?;
+     if let Some(layout) = &config.layout {
+         theme.layout = layout.clone();
+@@ -585,6 +589,9 @@ fn run(args: Args) -> Result<(), String> {
+     });
+     let signal_views = views.clone();
+     glib_unix::unix_signal_add_local(libc::SIGUSR1, move || {
++        if ring_only {
++            return glib::ControlFlow::Continue;
++        }
+         let views = signal_views.borrow();
+         if let Some(view) = views
+             .iter()
+@@ -626,6 +633,7 @@ fn run(args: Args) -> Result<(), String> {
+     });
+     // Register only after SIGUSR1 has a handler. Preview opts in with --controller.
+     let _shortcut_registration = shortcut_dir
++        .filter(|_| !ring_only)
+         .map(|dir| shortcut::Registration::acquire(dir.join("deck-lock.pid")))
+         .transpose()?;
+     app.run_with_args::<&str>(&[]);
+diff --git a/src/ui.rs b/src/ui.rs
+index 5f175b3..dae7343 100644
+--- a/src/ui.rs
++++ b/src/ui.rs
+@@ -14,6 +14,7 @@ use std::{
+ use zeroize::Zeroizing;
+ 
+ mod adaptive;
++mod clockwork;
+ 
+ pub struct Settings {
+     pub config: Config,
+@@ -49,6 +50,7 @@ pub struct View {
+     bindings: Rc<Bindings>,
+     preview: bool,
+     forced_idle: Rc<Cell<Option<bool>>>,
++    clockwork_drive: Option<Rc<clockwork::Drive>>,
+ }
+ 
+ struct Bindings {
+@@ -95,7 +97,15 @@ pub fn rebuild_preview(view: View, app: &gtk::Application, settings: Rc<Settings
+     let shown = gtk::prelude::EntryExt::is_visible(&view.entry);
+     view.bindings.clear();
+     drop(view);
+-    let view = build_in(app, settings, Rc::new(|_| {}), Some(window), None, false);
++    let view = build_in(
++        app,
++        settings,
++        Rc::new(|_| {}),
++        Some(window),
++        None,
++        false,
++        true,
++    );
+     view.entry.set_text(&text);
+     view.entry.set_visibility(shown);
+     view.keyboard.set_visible(keyboard);
+@@ -132,6 +142,9 @@ impl View {
+         self.bindings.stop_countdown();
+         let strings = &self.settings.strings;
+         self.busy(false, &strings.text("authentication-failed"));
++        if let Some(drive) = &self.clockwork_drive {
++            drive.deny();
++        }
+         for class in ["locked", "warning"] {
+             self.status.remove_css_class(class);
+         }
+@@ -185,6 +198,9 @@ impl View {
+     }
+ 
+     pub fn busy(&self, busy: bool, message: &str) {
++        if let Some(drive) = &self.clockwork_drive {
++            drive.set_checking(busy);
++        }
+         if busy {
+             self.bindings.stop_countdown();
+             self.status.remove_css_class("locked");
+@@ -206,7 +222,9 @@ pub fn apply_css(css: &str) -> Result<(), String> {
+     let errors = Rc::new(RefCell::new(Vec::new()));
+     let capture = errors.clone();
+     provider.connect_parsing_error(move |_, _, err| capture.borrow_mut().push(err.to_string()));
+-    provider.load_from_string(css);
++    provider.load_from_string(&format!(
++        "{css}\n#clock.clockwork-shadow, #date.clockwork-shadow {{ text-shadow: none; }}"
++    ));
+     if !errors.borrow().is_empty() {
+         return Err(errors.borrow().join("; "));
+     }
+@@ -871,14 +889,29 @@ pub fn build(
+     on_submit: Rc<dyn Fn(Zeroizing<String>)>,
+ ) -> View {
+     let kiosk = settings.greeter;
+-    build_in(app, settings, on_submit, None, None, kiosk)
++    build_in(app, settings, on_submit, None, None, kiosk, true)
++}
++
++pub fn build_for_output(
++    app: &gtk::Application,
++    settings: Rc<Settings>,
++    on_submit: Rc<dyn Fn(Zeroizing<String>)>,
++    output: Option<&str>,
++) -> View {
++    let animate = settings
++        .config
++        .clockwork
++        .as_ref()
++        .and_then(|scene| scene.animation_output.as_deref())
++        .is_none_or(|selected| Some(selected) == output);
++    build_in(app, settings, on_submit, None, None, false, animate)
+ }
+ 
+ /// The settings preview: an ordinary window, never fullscreen, also when it
+ /// shows the login. It never authenticates.
+ pub fn build_preview(app: &gtk::Application, settings: Rc<Settings>) -> View {
+     assert!(settings.preview, "Only previews are built here");
+-    build_in(app, settings, Rc::new(|_| {}), None, None, false)
++    build_in(app, settings, Rc::new(|_| {}), None, None, false, true)
+ }
+ 
+ /// Greeter view over a given account list instead of the system's, so GTK
+@@ -890,7 +923,7 @@ pub fn build_greeter_with_users(
+     on_submit: Rc<dyn Fn(Zeroizing<String>)>,
+ ) -> View {
+     assert!(settings.greeter, "Only a greeter view lists accounts");
+-    build_in(app, settings, on_submit, None, Some(users), true)
++    build_in(app, settings, on_submit, None, Some(users), true, true)
+ }
+ 
+ fn build_in(
+@@ -901,8 +934,16 @@ fn build_in(
+     users: Option<Vec<crate::greeter::UserEntry>>,
+     // A login kiosk: undecorated and fullscreen. False for the settings preview.
+     kiosk: bool,
++    animate: bool,
+ ) -> View {
+     crate::branding::install();
++    let scene = settings
++        .config
++        .clockwork
++        .as_ref()
++        .filter(|_| !settings.greeter);
++    let ring_only = scene.is_some();
++    let drive = scene.map(|_| clockwork::shared_drive());
+     let window = existing.unwrap_or_else(|| {
+         gtk::ApplicationWindow::builder()
+             .default_width(1000)
+@@ -934,8 +975,10 @@ fn build_in(
+             glib::ControlFlow::Break
+         });
+     } else if settings.preview {
+-        crate::window_chrome::install(&window);
+-        window.set_decorated(settings.config.window_decorations);
++        if !ring_only {
++            crate::window_chrome::install(&window);
++        }
++        window.set_decorated(!ring_only && settings.config.window_decorations);
+     }
+     if !settings.preview && !settings.greeter {
+         window.set_title(Some("DeckLock"));
+@@ -945,7 +988,11 @@ fn build_in(
+     window.set_child(Some(&background_overlay));
+     let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
+     background.set_widget_name("background");
+-    background_overlay.set_child(Some(&background));
++    if let (Some(scene), Some(drive)) = (scene, &drive) {
++        background_overlay.set_child(Some(&clockwork::backdrop(scene, drive.clone(), animate)));
++    } else {
++        background_overlay.set_child(Some(&background));
++    }
+     let stream = Rc::new(RefCell::new(None));
+     let bindings = Rc::new(Bindings {
+         window: window.downgrade(),
+@@ -962,12 +1009,14 @@ fn build_in(
+         crate::library::pool(&settings.config, &settings.theme, true),
+         crate::library::seed(),
+     );
+-    set_background(
+-        &background,
+-        normal_selection.current(),
+-        &stream,
+-        &settings.config.procedurals,
+-    );
++    if !ring_only {
++        set_background(
++            &background,
++            normal_selection.current(),
++            &stream,
++            &settings.config.procedurals,
++        );
++    }
+ 
+     let close_stream = stream.clone();
+     bindings
+@@ -978,7 +1027,9 @@ fn build_in(
+         }));
+     let veil = gtk::Box::new(gtk::Orientation::Vertical, 0);
+     veil.set_widget_name("veil");
+-    background_overlay.add_overlay(&veil);
++    if !ring_only {
++        background_overlay.add_overlay(&veil);
++    }
+     let overlay = gtk::Overlay::new();
+     overlay.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+     background_overlay.add_overlay(&adaptive::Adaptive::new(&overlay));
+@@ -1003,7 +1054,9 @@ fn build_in(
+     let controls_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+     top_bar.append(&status_row);
+     top_bar.append(&controls_row);
+-    overlay.add_overlay(&top_bar);
++    if !ring_only {
++        overlay.add_overlay(&top_bar);
++    }
+     let status_space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+     status_space.set_hexpand(true);
+     status_row.append(&status_space);
+@@ -1012,15 +1065,19 @@ fn build_in(
+     let help = crate::help::screen(&settings.strings, settings.greeter);
+     help.button.set_halign(gtk::Align::Start);
+     help.button.set_valign(gtk::Align::Center);
+-    controls_row.append(&help.button);
++    if !ring_only {
++        controls_row.append(&help.button);
++    }
+     let controls_space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+     controls_space.set_hexpand(true);
+     controls_row.append(&controls_space);
+-    window.add_controller(help.key.clone());
+-    bindings
+-        .controllers
+-        .borrow_mut()
+-        .push(help.key.clone().upcast());
++    if !ring_only {
++        window.add_controller(help.key.clone());
++        bindings
++            .controllers
++            .borrow_mut()
++            .push(help.key.clone().upcast());
++    }
+     let status = gtk::Label::new(None);
+     status.set_widget_name("status");
+     status.set_wrap(true);
+@@ -1074,7 +1131,7 @@ fn build_in(
+             "system-shutdown-symbolic",
+         ),
+     ] {
+-        if settings.greeter && matches!(action, PowerAction::SwitchUser) {
++        if ring_only || (settings.greeter && matches!(action, PowerAction::SwitchUser)) {
+             continue;
+         }
+         let button = gtk::Button::new();
+@@ -1119,7 +1176,9 @@ fn build_in(
+         power.append(&button);
+     }
+     power.set_visible(settings.theme.layout.power_visible);
+-    controls_row.append(&power);
++    if !ring_only {
++        controls_row.append(&power);
++    }
+     let idle = Rc::new(Cell::new(false));
+     let battery_present = Rc::new(Cell::new(false));
+     let refresh_battery = {
+@@ -1200,16 +1259,41 @@ fn build_in(
+     let clock_region = gtk::Box::new(gtk::Orientation::Vertical, 0);
+     clock_region.set_vexpand(true);
+     clock_region.set_halign(content_align);
+-    let clock_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
++    let clock_box = if ring_only {
++        clockwork::clock_box()
++    } else {
++        gtk::Box::new(gtk::Orientation::Vertical, 0)
++    };
+     clock_box.set_widget_name("clock-block");
+     clock_box.set_vexpand(true);
+     clock_box.set_valign(gtk::Align::End);
+     clock_region.append(&clock_box);
+-    clock_box.set_visible(layout.clock_visible);
++    let clock_visible = scene.map_or(layout.clock_visible, |scene| {
++        scene.elements.clock || scene.elements.date
++    });
++    clock_box.set_visible(clock_visible);
+     let clock = gtk::Label::new(None);
+     clock.set_widget_name("clock");
+     let date = gtk::Label::new(None);
+     date.set_widget_name("date");
++    if let Some(scene) = scene {
++        clock.set_visible(scene.elements.clock);
++        date.set_visible(scene.elements.date);
++        for (label, color) in [(&clock, scene.colors.clock), (&date, scene.colors.date)] {
++            label.add_css_class("clockwork-shadow");
++            label.set_overflow(gtk::Overflow::Visible);
++            let attrs = gtk::pango::AttrList::new();
++            let (r, g, b) = color.pango();
++            attrs.insert(gtk::pango::AttrColor::new_foreground(r, g, b));
++            if label == &clock
++                && let Some(font) = scene.clock_font.as_deref()
++            {
++                let font = gtk::pango::FontDescription::from_string(font);
++                attrs.insert(gtk::pango::AttrFontDesc::new(&font));
++            }
++            label.set_attributes(Some(&attrs));
++        }
++    }
+     clock_box.append(&clock);
+     clock_box.append(&date);
+     content.append(&clock_region);
+@@ -1390,7 +1474,7 @@ fn build_in(
+     avatar.set_valign(gtk::Align::Center);
+     avatar.set_widget_name("avatar");
+     avatar.add_css_class("user-avatar-current");
+-    avatar.set_visible(layout.avatar_visible);
++    avatar.set_visible(layout.avatar_visible && !ring_only);
+ 
+     let initial_display_name = if settings.greeter {
+         users
+@@ -1419,22 +1503,28 @@ fn build_in(
+         .build();
+     entry.set_widget_name("password");
+     gtk::prelude::EntryExt::set_alignment(&entry, 0.5);
+-    entry.set_icon_from_icon_name(
+-        gtk::EntryIconPosition::Primary,
+-        Some("view-reveal-symbolic"),
+-    );
+-    entry.set_icon_tooltip_text(
+-        gtk::EntryIconPosition::Primary,
+-        Some(&settings.strings.text("show-password")),
+-    );
+-    entry.set_icon_from_icon_name(
+-        gtk::EntryIconPosition::Secondary,
+-        Some("input-keyboard-symbolic"),
+-    );
+-    entry.set_icon_tooltip_text(
+-        gtk::EntryIconPosition::Secondary,
+-        Some(&settings.strings.text("virtual-keyboard")),
+-    );
++    if ring_only {
++        entry.set_widget_name("clockwork-input");
++        entry.set_enable_undo(false);
++        entry.set_placeholder_text(None);
++    } else {
++        entry.set_icon_from_icon_name(
++            gtk::EntryIconPosition::Primary,
++            Some("view-reveal-symbolic"),
++        );
++        entry.set_icon_tooltip_text(
++            gtk::EntryIconPosition::Primary,
++            Some(&settings.strings.text("show-password")),
++        );
++        entry.set_icon_from_icon_name(
++            gtk::EntryIconPosition::Secondary,
++            Some("input-keyboard-symbolic"),
++        );
++        entry.set_icon_tooltip_text(
++            gtk::EntryIconPosition::Secondary,
++            Some(&settings.strings.text("virtual-keyboard")),
++        );
++    }
+ 
+     let carousel_box_handle = if settings.greeter && users.len() > 1 {
+         let n_users = users.len();
+@@ -1658,7 +1748,9 @@ fn build_in(
+         Some(carousel_box)
+     } else {
+         form.append(&avatar);
+-        form.append(&username);
++        if !ring_only {
++            form.append(&username);
++        }
+         None
+     };
+ 
+@@ -1697,9 +1789,13 @@ fn build_in(
+     let size_group = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
+     size_group.add_widget(&spacer);
+     size_group.add_widget(&submit);
+-    row.append(&spacer);
+-    row.append(&entry);
+-    row.append(&submit);
++    if let (Some(scene), Some(drive)) = (scene, &drive) {
++        row.append(&clockwork::ring(scene, &entry, drive.clone(), animate));
++    } else {
++        row.append(&spacer);
++        row.append(&entry);
++        row.append(&submit);
++    }
+     form.append(&caps);
+     form.append(&row);
+     form.append(&status);
+@@ -1743,7 +1839,13 @@ fn build_in(
+     } else {
+         None
+     };
+-    let (keyboard, controller_event) = build_keyboard(&entry, &settings, &status);
++    let (keyboard, controller_event): (gtk::Box, Rc<dyn Fn(ControllerEvent)>) = if ring_only {
++        let keyboard = gtk::Box::new(gtk::Orientation::Vertical, 0);
++        keyboard.set_visible(false);
++        (keyboard, Rc::new(|_| {}))
++    } else {
++        build_keyboard(&entry, &settings, &status)
++    };
+     let physical_caps = Rc::new(Cell::new(false));
+     let caps_label = caps.downgrade();
+     let physical = physical_caps.clone();
+@@ -1754,8 +1856,10 @@ fn build_in(
+     });
+     keyboard.set_valign(gtk::Align::End);
+     keyboard.set_margin_bottom(16);
+-    overlay.add_overlay(&keyboard);
+-    overlay.add_overlay(&help.panel);
++    if !ring_only {
++        overlay.add_overlay(&keyboard);
++        overlay.add_overlay(&help.panel);
++    }
+     {
+         // The open help clears the keyboard (and its controller capture) out of
+         // the way; closing it returns typing to the password.
+@@ -1783,8 +1887,7 @@ fn build_in(
+         let content = content.downgrade();
+         let padding = layout.padding;
+         let scale = layout.keyboard_scale;
+-        let clock_visible = layout.clock_visible;
+-        let avatar_visible = layout.avatar_visible;
++        let avatar_visible = layout.avatar_visible && !ring_only;
+         move |keyboard: &gtk::Box| {
+             let active = keyboard.is_visible() && !keyboard.has_css_class("ghost");
+             if let Some(content) = content.upgrade() {
+@@ -1825,22 +1928,24 @@ fn build_in(
+     keyboard.connect_notify_local(Some("css-classes"), move |keyboard, _| compact(keyboard));
+     let weak_keyboard = keyboard.downgrade();
+     let strings = settings.clone();
+-    entry.connect_icon_press(move |entry, position| {
+-        if position == gtk::EntryIconPosition::Primary {
+-            let visible = !gtk::prelude::EntryExt::is_visible(entry);
+-            entry.set_visibility(visible);
+-            entry.set_icon_tooltip_text(
+-                position,
+-                Some(&strings.strings.text(if visible {
+-                    "hide-password"
+-                } else {
+-                    "show-password"
+-                })),
+-            );
+-        } else if let Some(k) = weak_keyboard.upgrade() {
+-            k.set_visible(!k.is_visible());
+-        }
+-    });
++    if !ring_only {
++        entry.connect_icon_press(move |entry, position| {
++            if position == gtk::EntryIconPosition::Primary {
++                let visible = !gtk::prelude::EntryExt::is_visible(entry);
++                entry.set_visibility(visible);
++                entry.set_icon_tooltip_text(
++                    position,
++                    Some(&strings.strings.text(if visible {
++                        "hide-password"
++                    } else {
++                        "show-password"
++                    })),
++                );
++            } else if let Some(k) = weak_keyboard.upgrade() {
++                k.set_visible(!k.is_visible());
++            }
++        });
++    }
+     let weak_entry = entry.downgrade();
+     submit.connect_clicked(move |_| {
+         if let Some(e) = weak_entry.upgrade() {
+@@ -1870,11 +1975,31 @@ fn build_in(
+     });
+     let activity = Rc::new(Cell::new(Instant::now()));
+     let key_events = gtk::EventControllerKey::new();
++    if ring_only {
++        key_events.set_propagation_phase(gtk::PropagationPhase::Capture);
++    }
+     let activity_key = activity.clone();
+     let weak_window = window.downgrade();
+     let weak_keyboard = keyboard.downgrade();
+     let weak_form = form.downgrade();
+     key_events.connect_key_pressed(move |_, key, _, modifiers| {
++        if ring_only
++            && (key == gdk::Key::Menu
++                || (modifiers.contains(gdk::ModifierType::SHIFT_MASK)
++                    && matches!(key, gdk::Key::F10 | gdk::Key::Insert | gdk::Key::Delete))
++                || (modifiers.contains(gdk::ModifierType::CONTROL_MASK)
++                    && matches!(
++                        key.to_lower(),
++                        gdk::Key::c
++                            | gdk::Key::v
++                            | gdk::Key::x
++                            | gdk::Key::Insert
++                            | gdk::Key::period
++                            | gdk::Key::semicolon
++                    )))
++        {
++            return glib::Propagation::Stop;
++        }
+         activity_key.set(Instant::now());
+         physical_caps.set(modifiers.contains(gdk::ModifierType::LOCK_MASK));
+         caps.set_visible(
+@@ -1943,6 +2068,9 @@ fn build_in(
+         if weak_window.upgrade().is_none() || weak_form.upgrade().is_none() {
+             return glib::ControlFlow::Break;
+         }
++        if ring_only {
++            return glib::ControlFlow::Break;
++        }
+         let is_idle = settings_idle.config.idle_enabled
+             && idle_override.get().unwrap_or(
+                 settings_idle.config.idle_seconds > 0
+@@ -2058,6 +2186,7 @@ fn build_in(
+         bindings,
+         preview: settings.preview,
+         forced_idle,
++        clockwork_drive: drive,
+     }
+ }
+ 

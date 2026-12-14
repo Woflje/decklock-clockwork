@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "${1:---preview}" in
+    --preview|--lock) action="${1:---preview}" ;;
+    *) printf 'Usage: %s [--preview|--lock]\n' "$0" >&2; exit 2 ;;
+esac
+
+dir=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
+binary="$dir/.build/bin/decklock"
+if [[ ! -x "$binary" ]]; then
+    printf 'Run ./build.sh from the Clockwork checkout first.\n' >&2
+    exit 1
+fi
+
+exec "$binary" "$action" --config "${CLOCKWORK_CONFIG:-$dir/clockwork.toml}"
