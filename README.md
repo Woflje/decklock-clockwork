@@ -46,7 +46,8 @@ Edit [clockwork.toml](clockwork.toml) and restart the preview or lock again to s
 
 - Set `gears_idle = false` to hold the gear trains, background gears, and dial still between inputs. Set `waves_idle = false` to hold the waves still between inputs. Each setting defaults to `true`. With idle motion disabled, typing still steps the gears and sends a small pulse through the waves.
 - Set `[clockwork].max_fps` from 1 to 240.
-- Set `animation_output = "<monitorname>"` under `[clockwork]` to animate only one monitor. Use the connector name from `swaymsg -t get_outputs`. Other outputs stay locked with a static background and still accept the password.
+- Set `reaction_strength` (0.0–4.0) to scale gear travel and wave pulses, and `reaction_duration` (0.1–10.0) to scale playback time. Both default to `1.0`. For example, `reaction_duration = 0.5` plays the same turn in half the time. Each new input reaction replaces the previous one.
+- `animation_output = "auto"` animates the first monitor reported by Wayland and is the default. Set it to `"all"` or use a connector name from `swaymsg -t get_outputs`. Other outputs stay locked with a static background and still accept the password.
 - Use `[clockwork.elements]` to switch the waves, foreground cogs, rear cogs, oversized background cogs, gear glow, dial, clock, and date independently.
 - Set `cog_style = "wireframe"` under `[clockwork]` for thin, unfilled gears on every layer, including the unlock dial. This skips gear gradients, glow, and decorative rings. The "metal" style can be a bit laggy.Set `wire_color = "#RRGGBB"` for one custom line color, or use `wire_palette = true` without `wire_color` to use the gear palette.
 - Set `wallpaper` to your own image.

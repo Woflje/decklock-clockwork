@@ -14,10 +14,13 @@ thread_local! {
     static SESSION_DRIVE: RefCell<Weak<Drive>> = const { RefCell::new(Weak::new()) };
 }
 
-pub(super) fn shared_drive() -> Rc<Drive> {
+pub(super) fn input_drive(config: &Clockwork, preview: bool) -> Rc<Drive> {
+    if preview {
+        return Rc::new(Drive::new(config));
+    }
     SESSION_DRIVE.with_borrow_mut(|current| {
         current.upgrade().unwrap_or_else(|| {
-            let drive = Rc::new(Drive::new());
+            let drive = Rc::new(Drive::new(config));
             *current = Rc::downgrade(&drive);
             drive
         })
@@ -186,7 +189,7 @@ pub(super) fn backdrop(config: &Clockwork, drive: Rc<Drive>, animate: bool) -> g
         }
         let (w, h) = (f64::from(w), f64::from(h));
         let phase = 0.55
-            + drive.flash() * 0.35
+            + drive.wave_pulse() * 0.35
             + if waves_idle {
                 drive.elapsed() * 1.25
             } else {
@@ -263,11 +266,28 @@ pub(super) fn ring(
     entry.set_max_width_chars(1);
     overlay.add_overlay(entry);
     let input_drive = drive.clone();
+    let previous_length = Cell::new(entry.text().chars().count());
     entry.connect_changed(move |entry| {
+        let length = entry.text().chars().count();
+        let previous = previous_length.replace(length);
+        input_drive.set_has_input(length != 0);
         if entry.is_sensitive() {
-            input_drive.advance();
+            match length.cmp(&previous) {
+                std::cmp::Ordering::Less => input_drive.advance(-1.),
+                std::cmp::Ordering::Greater => input_drive.advance(1.),
+                std::cmp::Ordering::Equal => {}
+            }
         }
     });
+    let focus = gtk::EventControllerFocus::new();
+    let focused_entry = entry.downgrade();
+    let focus_drive = drive.clone();
+    focus.connect_enter(move |_| {
+        if let Some(entry) = focused_entry.upgrade() {
+            focus_drive.set_has_input(!entry.text().is_empty());
+        }
+    });
+    entry.add_controller(focus);
     if !animate || !config.elements.dial {
         overlay.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
         return overlay;

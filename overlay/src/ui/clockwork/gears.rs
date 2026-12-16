@@ -1,4 +1,4 @@
-use gtk::cairo;
+use gtk::{cairo, prelude::*};
 use std::cell::Cell;
 use std::f64::consts::{PI, TAU};
 use std::hash::{BuildHasher, Hash, RandomState};
@@ -119,7 +119,10 @@ impl GearStyle {
 #[derive(Clone, Copy)]
 struct Step {
     from: f64,
-    to: f64,
+    rest: f64,
+    turn: f64,
+    duration_scale: f64,
+    blocked: bool,
     started: Instant,
 }
 
@@ -132,16 +135,24 @@ pub(super) enum AuthEffect {
 
 pub(in crate::ui) struct Drive {
     origin: Instant,
+    reaction_strength: f64,
+    reaction_duration: f64,
     step: Cell<Option<Step>>,
     auth: Cell<AuthEffect>,
+    has_input: Cell<bool>,
+    clearing: Cell<bool>,
 }
 
 impl Drive {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(config: &crate::config::Clockwork) -> Self {
         Self {
             origin: Instant::now(),
+            reaction_strength: config.reaction_strength,
+            reaction_duration: config.reaction_duration,
             step: Cell::new(None),
             auth: Cell::new(AuthEffect::Idle),
+            has_input: Cell::new(false),
+            clearing: Cell::new(false),
         }
     }
 
@@ -161,13 +172,47 @@ impl Drive {
         self.origin.elapsed().as_secs_f64()
     }
 
-    pub(super) fn advance(&self) {
+    pub(super) fn set_has_input(&self, has_input: bool) {
+        self.has_input.set(has_input);
+    }
+
+    pub(in crate::ui) fn clear_password(&self, entry: &gtk::Entry) {
+        if entry.text().is_empty() {
+            self.shake_blocked();
+            return;
+        }
+        self.clearing.set(true);
+        entry.set_text("");
+        self.clearing.set(false);
+        self.set_has_input(false);
+        self.turn(-3.5, 5., false);
+    }
+
+    pub(in crate::ui) fn shake_blocked(&self) {
+        self.turn(-1.35, 2.5, true);
+    }
+
+    pub(super) fn advance(&self, direction: f64) {
+        if !self.clearing.get() {
+            self.turn(direction, 1., false);
+        }
+    }
+
+    fn turn(&self, amount: f64, duration_scale: f64, blocked: bool) {
         self.auth.set(AuthEffect::Idle);
         let now = Instant::now();
         let from = self.offset(now);
+        let rest = self
+            .step
+            .get()
+            .filter(|previous| blocked && previous.blocked)
+            .map_or(from, |previous| previous.rest);
         self.step.set(Some(Step {
             from,
-            to: from + TAU / f64::from(planetary_sizes().0),
+            rest,
+            turn: amount * self.reaction_strength * TAU / f64::from(planetary_sizes().0),
+            duration_scale: duration_scale * self.reaction_duration,
+            blocked,
             started: now,
         }));
     }
@@ -175,13 +220,18 @@ impl Drive {
     fn offset(&self, now: Instant) -> f64 {
         self.step.get().map_or(0., |step| {
             let elapsed = now.saturating_duration_since(step.started).as_secs_f64();
-            let progress = (elapsed / 0.32).min(1.);
-            let eased = if progress == 1. {
-                1.
-            } else {
+            let progress = (elapsed / (0.32 * step.duration_scale)).min(1.);
+            if step.blocked {
+                let remaining = 1. - progress;
+                let shake = (TAU * 2.5 * progress).sin() * remaining.powi(2);
+                return step.rest + (step.from - step.rest) * remaining + step.turn * shake;
+            }
+            let eased = if progress < 1. {
                 1. - (-8. * progress).exp() * (12. * progress).cos()
+            } else {
+                1.
             };
-            step.from + (step.to - step.from) * eased
+            step.from + step.turn * eased
         })
     }
 
@@ -190,9 +240,16 @@ impl Drive {
         self.offset(now) + if idle { self.elapsed() * 0.16 } else { 0. }
     }
 
+    pub(super) fn wave_pulse(&self) -> f64 {
+        self.step
+            .get()
+            .map_or(0., |step| step.turn.signum() * self.flash())
+    }
+
     pub(super) fn flash(&self) -> f64 {
         self.step.get().map_or(0., |step| {
-            (1. - step.started.elapsed().as_secs_f64() * 3.8).max(0.)
+            self.reaction_strength
+                * (1. - step.started.elapsed().as_secs_f64() * 3.8 / step.duration_scale).max(0.)
         })
     }
 }
@@ -746,8 +803,10 @@ impl UnlockDial {
         }
         let _ = cr.restore();
 
-        self.sun
-            .draw(cr, (0., 0.), phase, self.metal.paint(accent, accent, 1.));
+        if drive.has_input.get() {
+            self.sun
+                .draw(cr, (0., 0.), phase, self.metal.paint(accent, accent, 1.));
+        }
         for index in 0..3 {
             let bearing = f64::from(index) * TAU / 3.;
             let distance = self.sun.pitch + self.planet.pitch;
