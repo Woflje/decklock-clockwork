@@ -16,7 +16,7 @@ flock 9
 
 fingerprint=$(
     {
-        sha256sum decklock.lock patches/decklock-integration.patch
+        sha256sum decklock.lock patches/decklock-integration.patch patches/greeter-exit.patch
         find overlay -type f -print0 | sort -z | xargs -0 sha256sum
     } | sha256sum | cut -d ' ' -f 1
 )
@@ -45,6 +45,7 @@ if [[ ! -d "$tree" ]]; then
     trap 'rm -rf -- "$temp"' EXIT
     git --git-dir="$upstream" archive "$DECKLOCK_REV" | tar -xf - -C "$temp"
     GIT_CEILING_DIRECTORIES="$cache" git -C "$temp" apply "$repo/patches/decklock-integration.patch"
+    GIT_CEILING_DIRECTORIES="$cache" git -C "$temp" apply "$repo/patches/greeter-exit.patch"
     cp -a -- "$repo/overlay/." "$temp/"
     mv -T -- "$temp" "$tree"
     trap - EXIT

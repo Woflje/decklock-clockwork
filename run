@@ -2,8 +2,12 @@
 set -euo pipefail
 
 case "${1:---preview}" in
+    --greeter)
+        [[ -S ${GREETD_SOCK:-} ]] || { echo 'Clockwork greeter requires a greetd socket.' >&2; exit 1; }
+        action=--greeter
+        ;;
     --preview|--lock) action="${1:---preview}" ;;
-    *) printf 'Usage: %s [--preview|--lock]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [--preview|--lock|--greeter]\n' "$0" >&2; exit 2 ;;
 esac
 
 dir=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")

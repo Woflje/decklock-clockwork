@@ -1,0 +1,29 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -532,6 +532,8 @@
+     let password_placeholder = settings.strings.text("password");
+     let result_greeter_answer = greeter_answer.clone();
+     let result_greeter_active = greeter_active.clone();
++    let greeter_authenticated = Rc::new(Cell::new(false));
++    let result_greeter_authenticated = greeter_authenticated.clone();
+     glib::timeout_add_local(Duration::from_millis(50), move || {
+         if app_weak.upgrade().is_none() {
+             return glib::ControlFlow::Break;
+@@ -554,6 +556,7 @@
+                     result_greeter_answer.borrow_mut().take();
+                     result_greeter_active.set(false);
+                     if result.is_ok() {
++                        result_greeter_authenticated.set(true);
+                         if let Some(app) = app_weak.upgrade() {
+                             app.quit();
+                         }
+@@ -638,6 +641,9 @@
+         .transpose()?;
+     app.run_with_args::<&str>(&[]);
+     session.borrow_mut().terminate();
++    if is_greeter && !is_preview && !greeter_authenticated.get() {
++        return Err("Clockwork greeter closed before authentication".into());
++    }
+     drop(hold);
+     if exit_code.get() != 0 {
+         return Err("Could not acquire session lock".into());
