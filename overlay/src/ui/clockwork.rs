@@ -1,14 +1,16 @@
-use gtk::{cairo, glib, prelude::*};
+use gtk::{cairo, glib, graphene, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::rc::{Rc, Weak};
 
 mod clock_glow;
 mod gears;
+mod scene;
 pub(super) use clock_glow::clock_box;
 pub(super) use gears::Drive;
+use gears::GearLayer;
 
-use crate::config::{Clockwork, ClockworkColors, SceneLayer};
+use crate::config::{Clockwork, ClockworkColors, ClockworkRenderBackend, CogStyle, SceneLayer};
 
 thread_local! {
     static SESSION_DRIVE: RefCell<Weak<Drive>> = const { RefCell::new(Weak::new()) };
@@ -27,21 +29,46 @@ pub(super) fn input_drive(config: &Clockwork, preview: bool) -> Rc<Drive> {
     })
 }
 
-fn animated_area(max_fps: u32) -> gtk::DrawingArea {
-    let area = gtk::DrawingArea::new();
+fn animate_area(
+    area: &gtk::DrawingArea,
+    max_fps: u32,
+    drive: &Rc<Drive>,
+    idle_motion: bool,
+    dial: bool,
+) {
     area.set_can_target(false);
-    let next = Cell::new(0);
-    let previous = Cell::new(0);
-    area.add_tick_callback(move |area, clock| {
-        let now = clock.frame_time();
-        let tick = now - previous.replace(now);
-        if let Some(deadline) = crate::animation::due(now, next.get(), tick, max_fps) {
-            next.set(deadline);
-            area.queue_draw();
+    let weak_area = area.downgrade();
+    let weak_drive = Rc::downgrade(drive);
+    let ticking = Rc::new(Cell::new(false));
+    let wake = move || {
+        let (Some(area), Some(drive)) = (weak_area.upgrade(), weak_drive.upgrade()) else {
+            return false;
+        };
+        if !ticking.replace(true) {
+            let ticking = ticking.clone();
+            let next = Cell::new(0);
+            let previous = Cell::new(0);
+            area.add_tick_callback(move |area, clock| {
+                let now = clock.frame_time();
+                let tick = now - previous.replace(now);
+                if let Some(deadline) = crate::animation::due(now, next.get(), tick, max_fps) {
+                    next.set(deadline);
+                    area.queue_draw();
+                    // Draw the final settled frame before releasing the frame clock.
+                    if !idle_motion && !drive.is_moving(dial) {
+                        ticking.set(false);
+                        return glib::ControlFlow::Break;
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
         }
-        glib::ControlFlow::Continue
-    });
-    area
+        true
+    };
+    if idle_motion || drive.is_moving(dial) {
+        wake();
+    }
+    drive.on_change(dial, wake);
 }
 
 struct Sample {
@@ -173,7 +200,16 @@ pub(super) fn backdrop(config: &Clockwork, drive: Rc<Drive>, animate: bool) -> g
         return overlay;
     }
 
-    let scene = animated_area(config.max_fps);
+    let idle_motion = (config.gears_idle && (background.is_some() || trains.is_some()))
+        || (config.waves_idle && samples.is_some());
+    let scene: scene::Scene = glib::Object::new();
+    animate_area(
+        scene.upcast_ref(),
+        config.max_fps,
+        &drive,
+        idle_motion,
+        false,
+    );
     scene.set_widget_name("clockwork-scene");
     if background.is_none() {
         scene.set_hexpand(true);
@@ -181,13 +217,12 @@ pub(super) fn backdrop(config: &Clockwork, drive: Rc<Drive>, animate: bool) -> g
         scene.set_size_request(-1, 372);
     }
     let order = config.layer_order;
-    let render_scale = config.render_scale;
+    let render_scale = match config.render_backend {
+        ClockworkRenderBackend::Auto => 1.,
+        ClockworkRenderBackend::Hybrid | ClockworkRenderBackend::Cpu => config.render_scale,
+    };
     let waves_idle = config.waves_idle;
-    scene.set_draw_func(move |_, cr, w, h| {
-        if w <= 0 || h <= 0 {
-            return;
-        }
-        let (w, h) = (f64::from(w), f64::from(h));
+    let paint = move |target: &GearLayer, w: f64, h: f64| {
         let phase = 0.55
             + drive.wave_pulse() * 0.35
             + if waves_idle {
@@ -195,33 +230,52 @@ pub(super) fn backdrop(config: &Clockwork, drive: Rc<Drive>, animate: bool) -> g
             } else {
                 0.
             };
-        let paint = |cr: &cairo::Context| {
-            let band = h.min(340.);
-            for layer in order {
-                if layer == SceneLayer::BackgroundCogs {
+        let band = h.min(340.);
+        for layer in order {
+            match layer {
+                SceneLayer::BackgroundCogs => {
                     if let Some(background) = &background {
-                        background.draw(cr, w, h, &drive);
+                        background.draw(target, w, h, &drive);
                     }
-                    continue;
                 }
-                let _ = cr.save();
-                cr.translate(0., h - band);
-                match layer {
-                    SceneLayer::Waves => {
-                        if let Some(samples) = &samples {
-                            waves(cr, w, band, phase, samples, colors);
-                        }
+                SceneLayer::Waves => {
+                    if let Some(samples) = &samples {
+                        target.transformed(0., h - band, 1., |target| {
+                            target.cairo(
+                                &graphene::Rect::new(0., 0., w as f32, band as f32),
+                                |cr| {
+                                    waves(cr, w, band, phase, samples, colors);
+                                },
+                            );
+                        });
                     }
-                    SceneLayer::RearCogs | SceneLayer::Cogs => {
-                        if let Some(trains) = &trains {
-                            trains.draw(cr, w, band, &drive, layer == SceneLayer::RearCogs);
-                        }
-                    }
-                    SceneLayer::BackgroundCogs => {}
                 }
-                let _ = cr.restore();
+                SceneLayer::RearCogs | SceneLayer::Cogs => {
+                    if let Some(trains) = &trains {
+                        target.transformed(0., h - band, 1., |target| {
+                            trains.draw(&target, w, band, &drive, layer == SceneLayer::RearCogs);
+                        });
+                    }
+                }
             }
-        };
+        }
+    };
+
+    let paint = Rc::new(paint);
+    if render_scale == 1.
+        && config.render_backend == ClockworkRenderBackend::Hybrid
+        && config.cog_style == CogStyle::Wireframe
+    {
+        let paint = paint.clone();
+        scene.set_paint(move |snapshot, w, h, density| {
+            paint(&GearLayer::Snapshot(snapshot, density), w, h);
+        });
+    }
+    scene.set_draw_func(move |_, cr, w, h| {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let (w, h) = (f64::from(w), f64::from(h));
         let scale = if render_scale < 1. {
             render_scale.min(1440. / w.max(h))
         } else {
@@ -236,7 +290,7 @@ pub(super) fn backdrop(config: &Clockwork, drive: Rc<Drive>, animate: bool) -> g
             && let Ok(raster) = cairo::Context::new(&surface)
         {
             raster.scale(scale, scale);
-            paint(&raster);
+            paint(&GearLayer::Cairo(&raster), w, h);
             drop(raster);
             let _ = cr.save();
             cr.scale(scale.recip(), scale.recip());
@@ -246,7 +300,7 @@ pub(super) fn backdrop(config: &Clockwork, drive: Rc<Drive>, animate: bool) -> g
             }
             let _ = cr.restore();
         } else {
-            paint(cr);
+            paint(&GearLayer::Cairo(cr), w, h);
         }
     });
     overlay.add_overlay(&scene);
@@ -292,7 +346,8 @@ pub(super) fn ring(
         overlay.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
         return overlay;
     }
-    let dial = animated_area(config.max_fps);
+    let dial = gtk::DrawingArea::new();
+    animate_area(&dial, config.max_fps, &drive, config.gears_idle, true);
     dial.set_widget_name("clockwork-ring");
     dial.set_content_width(188);
     dial.set_content_height(188);

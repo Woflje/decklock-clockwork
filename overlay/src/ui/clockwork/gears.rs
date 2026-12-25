@@ -1,5 +1,5 @@
-use gtk::{cairo, prelude::*};
-use std::cell::Cell;
+use gtk::{cairo, gdk, glib, graphene, prelude::*};
+use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
 use std::hash::{BuildHasher, Hash, RandomState};
 use std::sync::OnceLock;
@@ -126,12 +126,20 @@ struct Step {
     started: Instant,
 }
 
+impl Step {
+    fn duration(self) -> f64 {
+        0.32 * self.duration_scale
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum AuthEffect {
     Idle,
     Checking,
     Denied,
 }
+
+type Wake = Box<dyn Fn() -> bool>;
 
 pub(in crate::ui) struct Drive {
     origin: Instant,
@@ -141,6 +149,8 @@ pub(in crate::ui) struct Drive {
     auth: Cell<AuthEffect>,
     has_input: Cell<bool>,
     clearing: Cell<bool>,
+    scene_wakes: RefCell<Vec<Wake>>,
+    dial_wakes: RefCell<Vec<Wake>>,
 }
 
 impl Drive {
@@ -153,11 +163,37 @@ impl Drive {
             auth: Cell::new(AuthEffect::Idle),
             has_input: Cell::new(false),
             clearing: Cell::new(false),
+            scene_wakes: RefCell::default(),
+            dial_wakes: RefCell::default(),
+        }
+    }
+
+    pub(super) fn on_change(&self, dial: bool, wake: impl Fn() -> bool + 'static) {
+        let wakes = if dial {
+            &self.dial_wakes
+        } else {
+            &self.scene_wakes
+        };
+        wakes.borrow_mut().push(Box::new(wake));
+    }
+
+    pub(super) fn is_moving(&self, dial: bool) -> bool {
+        (dial && self.auth.get() == AuthEffect::Checking)
+            || (self.reaction_strength > 0.
+                && self
+                    .step
+                    .get()
+                    .is_some_and(|step| step.started.elapsed().as_secs_f64() < step.duration()))
+    }
+
+    fn set_auth(&self, effect: AuthEffect) {
+        if self.auth.replace(effect) != effect {
+            self.dial_wakes.borrow_mut().retain(|wake| wake());
         }
     }
 
     pub(in crate::ui) fn set_checking(&self, checking: bool) {
-        self.auth.set(if checking {
+        self.set_auth(if checking {
             AuthEffect::Checking
         } else {
             AuthEffect::Idle
@@ -165,7 +201,7 @@ impl Drive {
     }
 
     pub(in crate::ui) fn deny(&self) {
-        self.auth.set(AuthEffect::Denied);
+        self.set_auth(AuthEffect::Denied);
     }
 
     pub(super) fn elapsed(&self) -> f64 {
@@ -173,7 +209,9 @@ impl Drive {
     }
 
     pub(super) fn set_has_input(&self, has_input: bool) {
-        self.has_input.set(has_input);
+        if self.has_input.replace(has_input) != has_input {
+            self.dial_wakes.borrow_mut().retain(|wake| wake());
+        }
     }
 
     pub(in crate::ui) fn clear_password(&self, entry: &gtk::Entry) {
@@ -215,12 +253,14 @@ impl Drive {
             blocked,
             started: now,
         }));
+        self.scene_wakes.borrow_mut().retain(|wake| wake());
+        self.dial_wakes.borrow_mut().retain(|wake| wake());
     }
 
     fn offset(&self, now: Instant) -> f64 {
         self.step.get().map_or(0., |step| {
             let elapsed = now.saturating_duration_since(step.started).as_secs_f64();
-            let progress = (elapsed / (0.32 * step.duration_scale)).min(1.);
+            let progress = (elapsed / step.duration()).min(1.);
             if step.blocked {
                 let remaining = 1. - progress;
                 let shake = (TAU * 2.5 * progress).sin() * remaining.powi(2);
@@ -259,11 +299,51 @@ fn meshed_angle(parent_angle: f64, parent_teeth: u16, teeth: u16, bearing: f64) 
     bearing + PI + (f64::from(parent_teeth) * (bearing - parent_angle) - PI) / f64::from(teeth)
 }
 
+pub(super) enum GearLayer<'a> {
+    Cairo(&'a cairo::Context),
+    Snapshot(&'a gtk::Snapshot, f64),
+}
+
+impl GearLayer<'_> {
+    pub(super) fn transformed(&self, x: f64, y: f64, scale: f64, draw: impl FnOnce(Self)) {
+        match *self {
+            Self::Cairo(cr) => {
+                let _ = cr.save();
+                cr.translate(x, y);
+                cr.scale(scale, scale);
+                draw(Self::Cairo(cr));
+                let _ = cr.restore();
+            }
+            Self::Snapshot(snapshot, density) => {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+                snapshot.scale(scale as f32, scale as f32);
+                draw(Self::Snapshot(snapshot, density * scale));
+                snapshot.restore();
+            }
+        }
+    }
+
+    pub(super) fn cairo(&self, bounds: &graphene::Rect, draw: impl FnOnce(&cairo::Context)) {
+        match *self {
+            Self::Cairo(cr) => draw(cr),
+            Self::Snapshot(snapshot, _) => draw(&snapshot.append_cairo(bounds)),
+        }
+    }
+}
+
+struct GearTexture {
+    pixels: i32,
+    color: Color,
+    texture: gdk::MemoryTexture,
+}
+
 struct Gear {
     teeth: u16,
     pitch: f64,
     outline: cairo::Path,
     wire_detail: Option<cairo::Path>,
+    texture: RefCell<Option<GearTexture>>,
 }
 
 impl Gear {
@@ -304,7 +384,107 @@ impl Gear {
             pitch,
             outline,
             wire_detail,
+            texture: RefCell::default(),
         }
+    }
+
+    fn append(&self, target: &GearLayer<'_>, center: (f64, f64), angle: f64, paint: Paint) {
+        if let GearLayer::Cairo(cr) = *target {
+            self.draw(cr, center, angle, paint);
+            return;
+        }
+        // Leave room for the tooth tips, stroke, and transparent texture border.
+        let radius = self.pitch * (1. + 2. / f64::from(self.teeth)) + 3.;
+        target.transformed(center.0, center.1, 1., |target| {
+            let rect = graphene::Rect::new(
+                -radius as f32,
+                -radius as f32,
+                (2. * radius) as f32,
+                (2. * radius) as f32,
+            );
+            if let GearLayer::Snapshot(snapshot, density) = target
+                && let Some(color) = paint.wire
+                && self.append_wire_texture(snapshot, density, radius, angle, paint, color)
+            {
+                return;
+            }
+            target.cairo(&rect, |cr| self.draw(cr, (0., 0.), angle, paint));
+        });
+    }
+
+    fn append_wire_texture(
+        &self,
+        snapshot: &gtk::Snapshot,
+        density: f64,
+        radius: f64,
+        angle: f64,
+        paint: Paint,
+        color: Color,
+    ) -> bool {
+        // A little extra sampling keeps thin strokes sharp through rotation.
+        // Round up to avoid rebuilding textures for each pixel of a resize.
+        let pixels = ((2. * radius * density * 1.5 / 32.).ceil() as i32) * 32;
+        if !(32..=2048).contains(&pixels) {
+            return false;
+        }
+        let mut cache = self.texture.borrow_mut();
+        if cache
+            .as_ref()
+            .is_none_or(|entry| entry.pixels != pixels || entry.color != color)
+        {
+            let Some(texture) = self.wire_texture(pixels, radius, paint) else {
+                return false;
+            };
+            *cache = Some(GearTexture {
+                pixels,
+                color,
+                texture,
+            });
+        }
+        let Some(entry) = cache.as_ref() else {
+            return false;
+        };
+        snapshot.save();
+        snapshot.rotate(angle.rem_euclid(TAU).to_degrees() as f32);
+        snapshot.push_opacity(paint.opacity);
+        snapshot.append_texture(
+            &entry.texture,
+            &graphene::Rect::new(
+                -radius as f32,
+                -radius as f32,
+                (2. * radius) as f32,
+                (2. * radius) as f32,
+            ),
+        );
+        snapshot.pop();
+        snapshot.restore();
+        true
+    }
+
+    fn wire_texture(
+        &self,
+        pixels: i32,
+        radius: f64,
+        mut paint: Paint,
+    ) -> Option<gdk::MemoryTexture> {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, pixels, pixels).ok()?;
+        let cr = cairo::Context::new(&surface).ok()?;
+        let center = f64::from(pixels) / 2.;
+        cr.translate(center, center);
+        cr.scale(center / radius, center / radius);
+        paint.opacity = 1.;
+        self.draw(&cr, (0., 0.), 0., paint);
+        drop(cr);
+        let stride = surface.stride() as usize;
+        let format = if cfg!(target_endian = "little") {
+            gdk::MemoryFormat::B8g8r8a8Premultiplied
+        } else {
+            gdk::MemoryFormat::A8r8g8b8Premultiplied
+        };
+        let bytes = glib::Bytes::from_owned(surface.take_data().ok()?);
+        Some(gdk::MemoryTexture::new(
+            pixels, pixels, format, &bytes, stride,
+        ))
     }
 
     fn draw(&self, cr: &cairo::Context, center: (f64, f64), angle: f64, paint: Paint) {
@@ -509,13 +689,13 @@ impl Train {
         Self { links }
     }
 
-    fn draw(&self, cr: &cairo::Context, root: f64, strength: f64, depth: bool, metal: GearStyle) {
+    fn draw(&self, target: &GearLayer, root: f64, strength: f64, depth: bool, metal: GearStyle) {
         for link in &self.links {
             let angle = root * link.phase_factor + link.phase_offset;
             let tone = if depth { 1. - link.tone } else { link.tone };
             let color = mix_color(metal.warm, metal.cool, tone);
-            link.shape.draw(
-                cr,
+            link.shape.append(
+                target,
                 link.center,
                 angle,
                 metal.paint(color, metal.cool, strength),
@@ -555,7 +735,7 @@ impl BackgroundGears {
         }
     }
 
-    pub(super) fn draw(&self, cr: &cairo::Context, width: f64, height: f64, drive: &Drive) {
+    pub(super) fn draw(&self, target: &GearLayer, width: f64, height: f64, drive: &Drive) {
         let phase = drive.phase(self.metal.idle);
         let flash = drive.flash();
         let scale = (width / 1280.).min(height / 720.);
@@ -580,22 +760,20 @@ impl BackgroundGears {
             let face = mix_color(self.metal.warm, self.metal.cool, self.tone[index]);
             let opposing = mix_color(self.metal.warm, self.metal.cool, 1. - self.tone[index]);
 
-            let _ = cr.save();
-            cr.translate(x, y);
-            cr.scale(scale, scale);
-            root.draw(
-                cr,
-                (0., 0.),
-                turn,
-                self.metal.paint(face, opposing, 0.22 + 0.22 * flash),
-            );
-            idler.draw(
-                cr,
-                (cos * distance, sin * distance),
-                meshed_angle(turn, root.teeth, idler.teeth, bearing),
-                self.metal.paint(opposing, face, 0.18 + 0.18 * flash),
-            );
-            let _ = cr.restore();
+            target.transformed(x, y, scale, |target| {
+                root.append(
+                    &target,
+                    (0., 0.),
+                    turn,
+                    self.metal.paint(face, opposing, 0.22 + 0.22 * flash),
+                );
+                idler.append(
+                    &target,
+                    (cos * distance, sin * distance),
+                    meshed_angle(turn, root.teeth, idler.teeth, bearing),
+                    self.metal.paint(opposing, face, 0.18 + 0.18 * flash),
+                );
+            });
         }
     }
 }
@@ -661,55 +839,64 @@ impl GearTrains {
         }
     }
 
-    pub(super) fn draw(&self, cr: &cairo::Context, w: f64, h: f64, drive: &Drive, rear: bool) {
+    pub(super) fn draw(&self, target: &GearLayer, w: f64, h: f64, drive: &Drive, rear: bool) {
         let scale = (w / 1140.).min(h / 340.);
         if scale <= 0. {
             return;
         }
-        let _ = cr.save();
-        cr.translate((w - 1140. * scale) / 2., (h - 340. * scale) / 2.);
-        cr.scale(scale, scale);
-        let angle = drive.phase(self.metal.idle);
-        if rear {
-            let GearStyle {
-                warm, cool, glow, ..
-            } = self.metal;
-            if glow {
-                for (x, y, tint) in [
-                    (195., 176., warm),
-                    (324., 203., cool),
-                    (841., 154., cool),
-                    (991., 186., warm),
-                ] {
-                    halo(cr, x, y, 148., tint, 0.24);
+        target.transformed(
+            (w - 1140. * scale) / 2.,
+            (h - 340. * scale) / 2.,
+            scale,
+            |target| {
+                let angle = drive.phase(self.metal.idle);
+                if rear {
+                    if self.metal.wire.is_none() {
+                        target.cairo(&graphene::Rect::new(0., 0., 1140., 354.), |cr| {
+                            self.draw_rear_details(cr, angle);
+                        });
+                    }
+                    if let Some([left, right]) = &self.rear {
+                        left.draw(&target, -angle * 0.55, 0.30, true, self.metal);
+                        right.draw(&target, angle * 0.56, 0.30, true, self.metal);
+                    }
+                } else {
+                    self.front[0].draw(&target, angle * 0.74, 0.91, false, self.metal);
+                    self.front[1].draw(&target, -angle * 0.71, 0.93, false, self.metal);
                 }
+            },
+        );
+    }
+
+    fn draw_rear_details(&self, cr: &cairo::Context, angle: f64) {
+        let GearStyle {
+            warm, cool, glow, ..
+        } = self.metal;
+        if glow {
+            for (x, y, tint) in [
+                (195., 176., warm),
+                (324., 203., cool),
+                (841., 154., cool),
+                (991., 186., warm),
+            ] {
+                halo(cr, x, y, 148., tint, 0.24);
             }
-            if self.metal.wire.is_none() {
-                for (x, y, radius) in [
-                    (191., 182., 116.),
-                    (293., 195., 105.),
-                    (877., 145., 120.),
-                    (952., 173., 126.),
-                ] {
-                    cr.arc(x, y, radius, 0., TAU);
-                    cr.set_line_width(1.);
-                    cr.set_source_rgba(cool.0, cool.1, cool.2, 0.32);
-                    let _ = cr.stroke();
-                    cr.arc(x, y, radius - 5., angle * 0.7, angle * 0.7 + 0.72);
-                    cr.set_line_width(2.);
-                    cr.set_source_rgba(warm.0, warm.1, warm.2, 0.65);
-                    let _ = cr.stroke();
-                }
-            }
-            if let Some([left, right]) = &self.rear {
-                left.draw(cr, -angle * 0.55, 0.30, true, self.metal);
-                right.draw(cr, angle * 0.56, 0.30, true, self.metal);
-            }
-        } else {
-            self.front[0].draw(cr, angle * 0.74, 0.91, false, self.metal);
-            self.front[1].draw(cr, -angle * 0.71, 0.93, false, self.metal);
         }
-        let _ = cr.restore();
+        for (x, y, radius) in [
+            (191., 182., 116.),
+            (293., 195., 105.),
+            (877., 145., 120.),
+            (952., 173., 126.),
+        ] {
+            cr.arc(x, y, radius, 0., TAU);
+            cr.set_line_width(1.);
+            cr.set_source_rgba(cool.0, cool.1, cool.2, 0.32);
+            let _ = cr.stroke();
+            cr.arc(x, y, radius - 5., angle * 0.7, angle * 0.7 + 0.72);
+            cr.set_line_width(2.);
+            cr.set_source_rgba(warm.0, warm.1, warm.2, 0.65);
+            let _ = cr.stroke();
+        }
     }
 }
 

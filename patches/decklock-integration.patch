@@ -24,7 +24,7 @@ index 5b4cd85..e7006a3 100644
      pub procedurals: crate::procedural::Presets,
      #[serde(skip_serializing)]
      pub animation: crate::animation::Animation,
-@@ -35,6 +37,189 @@ pub struct Config {
+@@ -35,6 +37,199 @@ pub struct Config {
      pub login: LoginAppearance,
  }
  
@@ -37,6 +37,7 @@ index 5b4cd85..e7006a3 100644
 +    pub reaction_duration: f64,
 +    pub gears_idle: bool,
 +    pub waves_idle: bool,
++    pub render_backend: ClockworkRenderBackend,
 +    pub render_scale: f64,
 +    pub animation_output: Option<String>,
 +    pub layer_order: [SceneLayer; 4],
@@ -54,13 +55,14 @@ index 5b4cd85..e7006a3 100644
 +impl Default for Clockwork {
 +    fn default() -> Self {
 +        Self {
-+            max_fps: 60,
++            max_fps: 30,
 +            clock_font: None,
 +            reaction_strength: 1.,
 +            reaction_duration: 1.,
-+            gears_idle: true,
-+            waves_idle: true,
-+            render_scale: 0.67,
++            gears_idle: false,
++            waves_idle: false,
++            render_backend: ClockworkRenderBackend::Hybrid,
++            render_scale: 1.,
 +            animation_output: None,
 +            layer_order: [
 +                SceneLayer::BackgroundCogs,
@@ -88,6 +90,14 @@ index 5b4cd85..e7006a3 100644
 +    pub(crate) fn cogs(&self) -> bool {
 +        self.elements.cogs && !matches!(self.mode, ClockworkMode::Waves)
 +    }
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum ClockworkRenderBackend {
++    Auto,
++    Hybrid,
++    Cpu,
 +}
 +
 +#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -214,7 +224,7 @@ index 5b4cd85..e7006a3 100644
  /// What the login shows when it does not mirror the lock screen.
  #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
  #[serde(default, deny_unknown_fields)]
-@@ -65,6 +250,7 @@ impl Default for LoginAppearance {
+@@ -65,6 +260,7 @@ impl Default for LoginAppearance {
  impl Default for Config {
      fn default() -> Self {
          Self {
@@ -222,7 +232,7 @@ index 5b4cd85..e7006a3 100644
              procedurals: Default::default(),
              animation: Default::default(),
              idle_animation: Default::default(),
-@@ -184,6 +370,13 @@ impl Config {
+@@ -184,6 +380,13 @@ impl Config {
          Ok(config)
      }
      pub fn resolve_paths(&mut self, base: &Path) {
@@ -236,7 +246,7 @@ index 5b4cd85..e7006a3 100644
          for path in [
              &mut self.theme,
              &mut self.background,
-@@ -236,6 +429,30 @@ impl Config {
+@@ -236,6 +439,30 @@ impl Config {
      }
  
      pub fn validate(&self) -> Result<(), String> {
@@ -300,7 +310,23 @@ index 9ecde74..5a3868f 100644
      let mut theme = config::Theme::from_config(&config)?;
      if let Some(layout) = &config.layout {
          theme.layout = layout.clone();
-@@ -585,6 +589,9 @@ fn run(args: Args) -> Result<(), String> {
+@@ -309,6 +313,15 @@ fn run(args: Args) -> Result<(), String> {
+                 service.display()
+             ));
+         }
+     }
++    if config
++        .clockwork
++        .as_ref()
++        .is_some_and(|scene| scene.render_backend == config::ClockworkRenderBackend::Cpu)
++    {
++        // SAFETY: this startup path runs before GTK initialization and before
++        // spawning threads. GSK reads this setting when creating a renderer.
++        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
++    }
+     gtk::init().map_err(|e| e.to_string())?;
+     let _greeter_controller = if args.greeter_controller && !is_preview {
+@@ -585,6 +598,9 @@ fn run(args: Args) -> Result<(), String> {
      });
      let signal_views = views.clone();
      glib_unix::unix_signal_add_local(libc::SIGUSR1, move || {
@@ -310,7 +336,7 @@ index 9ecde74..5a3868f 100644
          let views = signal_views.borrow();
          if let Some(view) = views
              .iter()
-@@ -626,6 +633,7 @@ fn run(args: Args) -> Result<(), String> {
+@@ -626,6 +642,7 @@ fn run(args: Args) -> Result<(), String> {
      });
      // Register only after SIGUSR1 has a handler. Preview opts in with --controller.
      let _shortcut_registration = shortcut_dir

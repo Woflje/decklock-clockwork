@@ -6,17 +6,18 @@ window_decorations = false
 
 [clockwork]
 # clock_font = "DejaVu Sans" # font family and optional style
-# gears_idle = false # move gears only in response to input
-# waves_idle = false # move waves only in response to input
+gears_idle = false # move gears only in response to input
+waves_idle = false # move waves only in response to input
 animation_output = "auto" # first detected monitor, "all", or a connector name
 reaction_strength = 1.0 # 0.0–4.0, scales the input effects
 reaction_duration = 1.0 # 0.1–10.0, lower plays the same turn faster
-render_scale = 1.0 # 1.0 uses native resolution
+render_backend = "hybrid" # "auto", "hybrid", or "cpu"
+render_scale = 1.0 # hybrid and CPU scene scale, 1.0 uses native resolution
 layer_order = ["background-cogs", "waves", "rear-cogs", "cogs"] # back to front
 cog_style = "wireframe" # "wireframe" or "metal"
 # wire_color = "#a9c5d4"
 wire_palette = true
-max_fps = 144 # 1–240
+max_fps = 30 # 1–240
 mode = "cogs" # mix, waves, or cogs
 # wallpaper = "/path/to/wallpaper.png"
 wallpaper_opacity = 0.32 # 0.0–1.0, used when a wallpaper is set

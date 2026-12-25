@@ -44,8 +44,8 @@ Save the config and run `swaymsg reload`. The two installed files can run withou
 
 Edit [clockwork.toml](clockwork.toml) and restart the preview or lock again to see your changes. Appearance settings apply without rebuilding.
 
-- Set `gears_idle = false` to hold the gear trains, background gears, and dial still between inputs. Set `waves_idle = false` to hold the waves still between inputs. Each setting defaults to `true`. With idle motion disabled, typing still steps the gears and sends a small pulse through the waves.
-- Set `[clockwork].max_fps` from 1 to 240.
+- Idle motion defaults to off for both gears and waves. Clockwork stops requesting animation frames between input effects. Set `gears_idle = true` or `waves_idle = true` to restore continuous motion on the corresponding layers.
+- `max_fps` defaults to 30 and accepts values from 1 to 240. It caps the scene and dial frame rates during motion.
 - Set `reaction_strength` (0.0–4.0) to scale gear travel and wave pulses, and `reaction_duration` (0.1–10.0) to scale playback time. Both default to `1.0`. For example, `reaction_duration = 0.5` plays the same turn in half the time. Each new input reaction replaces the previous one.
 - `animation_output = "auto"` animates the first monitor reported by Wayland and is the default. Set it to `"all"` or use a connector name from `swaymsg -t get_outputs`. Other outputs stay locked with a static background and still accept the password.
 - Use `[clockwork.elements]` to switch the waves, foreground cogs, rear cogs, oversized background cogs, gear glow, dial, clock, and date independently.
@@ -53,6 +53,20 @@ Edit [clockwork.toml](clockwork.toml) and restart the preview or lock again to s
 - Set `wallpaper` to your own image.
 
 Every launch generates a different gear layout, with varied tooth counts, sizes and tones blended from the configured gear colors. At the moment, all monitors show the saam thing.
+
+## Rendering on laptops
+
+Set `render_backend` under `[clockwork]` and restart:
+
+| Value | Rendering behavior |
+| --- | --- |
+| `"hybrid"` (default) | At native resolution with GPU compositing, GTK rotates and composites cached wireframe gear textures. At a reduced `render_scale`, Cairo rasterizes the animated backdrop into a smaller image. GTK uses its normal window renderer, typically GPU accelerated. |
+| `"cpu"` | GTK uses its software Cairo renderer for the whole window. The desktop compositor may still use the GPU to present the window. |
+| `"auto"` | The backdrop draws directly at native resolution and GTK chooses the window renderer. |
+
+`render_scale` defaults to `1.0` (native resolution) and accepts values from `0.25` to `1.0`. It applies to the animated backdrop in hybrid and CPU modes. At a reduced scale, the raster is also capped at 1440 pixels on its longest side. The clock, dial, and login controls retain their normal resolution.
+
+Explicit settings take precedence over defaults. If you previously opted into a reduced scale, set `render_scale = 1.0` in your config to restore native resolution.
 
 ## Upstream dependency
 
