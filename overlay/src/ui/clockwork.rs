@@ -6,6 +6,7 @@ use std::rc::{Rc, Weak};
 mod clock_glow;
 mod gears;
 mod scene;
+pub(super) mod sway;
 pub(super) use clock_glow::clock_box;
 pub(super) use gears::Drive;
 use gears::GearLayer;

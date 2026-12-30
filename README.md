@@ -44,10 +44,10 @@ Save the config and run `swaymsg reload`. The two installed files can run withou
 
 Edit [clockwork.toml](clockwork.toml) and restart the preview or lock again to see your changes. Appearance settings apply without rebuilding.
 
-- Idle motion defaults to off for both gears and waves. Clockwork stops requesting animation frames between input effects. Set `gears_idle = true` or `waves_idle = true` to restore continuous motion on the corresponding layers.
+- Gears and waves animate continuously by default when enabled. Set `gears_idle = false` or `waves_idle = false` to move those layers only in response to input.
 - `max_fps` defaults to 30 and accepts values from 1 to 240. It caps the scene and dial frame rates during motion.
 - Set `reaction_strength` (0.0–4.0) to scale gear travel and wave pulses, and `reaction_duration` (0.1–10.0) to scale playback time. Both default to `1.0`. For example, `reaction_duration = 0.5` plays the same turn in half the time. Each new input reaction replaces the previous one.
-- `animation_output = "auto"` animates the first monitor reported by Wayland and is the default. Set it to `"all"` or use a connector name from `swaymsg -t get_outputs`. Other outputs stay locked with a static background and still accept the password.
+- `animation_output = "auto"` is the default. Under Sway, Clockwork prefers the first connected output assigned to workspace 1 in the loaded config. It can also use the output where workspace 1 is already open. If neither resolves to a connected monitor, Clockwork uses the first monitor reported by Wayland. Set it to `"all"` or use a connector name from `swaymsg -t get_outputs`. Other outputs stay locked with a static background and still accept the password.
 - Use `[clockwork.elements]` to switch the waves, foreground cogs, rear cogs, oversized background cogs, gear glow, dial, clock, and date independently.
 - Set `cog_style = "wireframe"` under `[clockwork]` for thin, unfilled gears on every layer, including the unlock dial. This skips gear gradients, glow, and decorative rings. The "metal" style can be a bit laggy.Set `wire_color = "#RRGGBB"` for one custom line color, or use `wire_palette = true` without `wire_color` to use the gear palette.
 - Set `wallpaper` to your own image.

@@ -24,7 +24,7 @@ index 5b4cd85..e7006a3 100644
      pub procedurals: crate::procedural::Presets,
      #[serde(skip_serializing)]
      pub animation: crate::animation::Animation,
-@@ -35,6 +37,199 @@ pub struct Config {
+@@ -35,6 +37,202 @@ pub struct Config {
      pub login: LoginAppearance,
  }
  
@@ -40,6 +40,8 @@ index 5b4cd85..e7006a3 100644
 +    pub render_backend: ClockworkRenderBackend,
 +    pub render_scale: f64,
 +    pub animation_output: Option<String>,
++    #[serde(skip)]
++    pub(crate) auto_outputs: Vec<String>,
 +    pub layer_order: [SceneLayer; 4],
 +    pub cog_style: CogStyle,
 +    pub wire_palette: bool,
@@ -59,11 +61,12 @@ index 5b4cd85..e7006a3 100644
 +            clock_font: None,
 +            reaction_strength: 1.,
 +            reaction_duration: 1.,
-+            gears_idle: false,
-+            waves_idle: false,
++            gears_idle: true,
++            waves_idle: true,
 +            render_backend: ClockworkRenderBackend::Hybrid,
 +            render_scale: 1.,
 +            animation_output: None,
++            auto_outputs: Vec::new(),
 +            layer_order: [
 +                SceneLayer::BackgroundCogs,
 +                SceneLayer::Waves,
@@ -224,7 +227,7 @@ index 5b4cd85..e7006a3 100644
  /// What the login shows when it does not mirror the lock screen.
  #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
  #[serde(default, deny_unknown_fields)]
-@@ -65,6 +260,7 @@ impl Default for LoginAppearance {
+@@ -65,6 +263,7 @@ impl Default for LoginAppearance {
  impl Default for Config {
      fn default() -> Self {
          Self {
@@ -232,7 +235,7 @@ index 5b4cd85..e7006a3 100644
              procedurals: Default::default(),
              animation: Default::default(),
              idle_animation: Default::default(),
-@@ -184,6 +380,13 @@ impl Config {
+@@ -184,6 +383,13 @@ impl Config {
          Ok(config)
      }
      pub fn resolve_paths(&mut self, base: &Path) {
@@ -246,7 +249,7 @@ index 5b4cd85..e7006a3 100644
          for path in [
              &mut self.theme,
              &mut self.background,
-@@ -236,6 +439,30 @@ impl Config {
+@@ -236,6 +442,30 @@ impl Config {
      }
  
      pub fn validate(&self) -> Result<(), String> {
@@ -310,7 +313,7 @@ index 9ecde74..5a3868f 100644
      let mut theme = config::Theme::from_config(&config)?;
      if let Some(layout) = &config.layout {
          theme.layout = layout.clone();
-@@ -309,6 +313,15 @@ fn run(args: Args) -> Result<(), String> {
+@@ -309,6 +313,18 @@ fn run(args: Args) -> Result<(), String> {
                  service.display()
              ));
          }
@@ -324,9 +327,12 @@ index 9ecde74..5a3868f 100644
 +        // spawning threads. GSK reads this setting when creating a renderer.
 +        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
 +    }
++    if args.lock {
++        ui::prepare_clockwork_output(&mut config);
++    }
      gtk::init().map_err(|e| e.to_string())?;
      let _greeter_controller = if args.greeter_controller && !is_preview {
-@@ -585,6 +598,9 @@ fn run(args: Args) -> Result<(), String> {
+@@ -585,6 +601,9 @@ fn run(args: Args) -> Result<(), String> {
      });
      let signal_views = views.clone();
      glib_unix::unix_signal_add_local(libc::SIGUSR1, move || {
@@ -336,7 +342,7 @@ index 9ecde74..5a3868f 100644
          let views = signal_views.borrow();
          if let Some(view) = views
              .iter()
-@@ -626,6 +642,7 @@ fn run(args: Args) -> Result<(), String> {
+@@ -626,6 +645,7 @@ fn run(args: Args) -> Result<(), String> {
      });
      // Register only after SIGUSR1 has a handler. Preview opts in with --controller.
      let _shortcut_registration = shortcut_dir
@@ -412,12 +418,20 @@ index 5f175b3..943d766 100644
      if !errors.borrow().is_empty() {
          return Err(errors.borrow().join("; "));
      }
-@@ -871,14 +889,40 @@
+@@ -871,14 +889,52 @@
      on_submit: Rc<dyn Fn(Zeroizing<String>)>,
  ) -> View {
      let kiosk = settings.greeter;
 -    build_in(app, settings, on_submit, None, None, kiosk)
 +    build_in(app, settings, on_submit, None, None, kiosk, true)
++}
++
++pub fn prepare_clockwork_output(config: &mut crate::config::Config) {
++    if let Some(scene) = &mut config.clockwork
++        && matches!(scene.animation_output.as_deref(), None | Some("auto"))
++    {
++        scene.auto_outputs = clockwork::sway::preferred_outputs();
++    }
 +}
 +
 +pub fn build_for_output(
@@ -431,19 +445,23 @@ index 5f175b3..943d766 100644
 +        .clockwork
 +        .as_ref()
 +        .is_none_or(|scene| match scene.animation_output.as_deref() {
-+            None | Some("auto") => first_monitor(monitor),
++            None | Some("auto") => preferred_monitor(monitor, &scene.auto_outputs),
 +            Some("all") => true,
 +            Some(connector) => monitor.connector().as_deref() == Some(connector),
 +        });
 +    build_in(app, settings, on_submit, None, None, false, animate)
 +}
 +
-+fn first_monitor(monitor: &gdk::Monitor) -> bool {
-+    monitor
-+        .display()
-+        .monitors()
-+        .item(0)
-+        .is_none_or(|first| first == *monitor)
++fn preferred_monitor(monitor: &gdk::Monitor, outputs: &[String]) -> bool {
++    let monitors = monitor.display().monitors();
++    let preferred = outputs.iter().find_map(|output| {
++        (0..monitors.n_items())
++            .filter_map(|index| monitors.item(index)?.downcast::<gdk::Monitor>().ok())
++            .find(|candidate| candidate.connector().as_deref() == Some(output.as_str()))
++    });
++    preferred
++        .map_or_else(|| monitors.item(0).is_none_or(|first| first == *monitor),
++                     |preferred| preferred == *monitor)
  }
  
  /// The settings preview: an ordinary window, never fullscreen, also when it
@@ -455,7 +473,7 @@ index 5f175b3..943d766 100644
  }
  
  /// Greeter view over a given account list instead of the system's, so GTK
-@@ -890,7 +934,7 @@
+@@ -890,7 +946,7 @@
      on_submit: Rc<dyn Fn(Zeroizing<String>)>,
  ) -> View {
      assert!(settings.greeter, "Only a greeter view lists accounts");
@@ -464,7 +482,7 @@ index 5f175b3..943d766 100644
  }
  
  fn build_in(
-@@ -901,8 +945,15 @@
+@@ -901,8 +957,15 @@
      users: Option<Vec<crate::greeter::UserEntry>>,
      // A login kiosk: undecorated and fullscreen. False for the settings preview.
      kiosk: bool,
@@ -480,7 +498,7 @@ index 5f175b3..943d766 100644
      let window = existing.unwrap_or_else(|| {
          gtk::ApplicationWindow::builder()
              .default_width(1000)
-@@ -934,8 +985,10 @@
+@@ -934,8 +997,10 @@
              glib::ControlFlow::Break
          });
      } else if settings.preview {
@@ -493,7 +511,7 @@ index 5f175b3..943d766 100644
      }
      if !settings.preview && !settings.greeter {
          window.set_title(Some("DeckLock"));
-@@ -945,7 +998,11 @@
+@@ -945,7 +1010,11 @@
      window.set_child(Some(&background_overlay));
      let background = gtk::Box::new(gtk::Orientation::Vertical, 0);
      background.set_widget_name("background");
@@ -506,7 +524,7 @@ index 5f175b3..943d766 100644
      let stream = Rc::new(RefCell::new(None));
      let bindings = Rc::new(Bindings {
          window: window.downgrade(),
-@@ -962,12 +1019,14 @@
+@@ -962,12 +1031,14 @@
          crate::library::pool(&settings.config, &settings.theme, true),
          crate::library::seed(),
      );
@@ -527,7 +545,7 @@ index 5f175b3..943d766 100644
  
      let close_stream = stream.clone();
      bindings
-@@ -978,7 +1037,9 @@
+@@ -978,7 +1049,9 @@
          }));
      let veil = gtk::Box::new(gtk::Orientation::Vertical, 0);
      veil.set_widget_name("veil");
@@ -538,7 +556,7 @@ index 5f175b3..943d766 100644
      let overlay = gtk::Overlay::new();
      overlay.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
      background_overlay.add_overlay(&adaptive::Adaptive::new(&overlay));
-@@ -1003,7 +1064,9 @@
+@@ -1003,7 +1076,9 @@
      let controls_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
      top_bar.append(&status_row);
      top_bar.append(&controls_row);
@@ -549,7 +567,7 @@ index 5f175b3..943d766 100644
      let status_space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
      status_space.set_hexpand(true);
      status_row.append(&status_space);
-@@ -1012,15 +1075,19 @@
+@@ -1012,15 +1087,19 @@
      let help = crate::help::screen(&settings.strings, settings.greeter);
      help.button.set_halign(gtk::Align::Start);
      help.button.set_valign(gtk::Align::Center);
@@ -575,7 +593,7 @@ index 5f175b3..943d766 100644
      let status = gtk::Label::new(None);
      status.set_widget_name("status");
      status.set_wrap(true);
-@@ -1074,7 +1141,7 @@
+@@ -1074,7 +1153,7 @@
              "system-shutdown-symbolic",
          ),
      ] {
@@ -584,7 +602,7 @@ index 5f175b3..943d766 100644
              continue;
          }
          let button = gtk::Button::new();
-@@ -1119,7 +1186,9 @@
+@@ -1119,7 +1198,9 @@
          power.append(&button);
      }
      power.set_visible(settings.theme.layout.power_visible);
@@ -595,7 +613,7 @@ index 5f175b3..943d766 100644
      let idle = Rc::new(Cell::new(false));
      let battery_present = Rc::new(Cell::new(false));
      let refresh_battery = {
-@@ -1200,16 +1269,41 @@
+@@ -1200,16 +1281,41 @@
      let clock_region = gtk::Box::new(gtk::Orientation::Vertical, 0);
      clock_region.set_vexpand(true);
      clock_region.set_halign(content_align);
@@ -639,7 +657,7 @@ index 5f175b3..943d766 100644
      clock_box.append(&clock);
      clock_box.append(&date);
      content.append(&clock_region);
-@@ -1390,7 +1484,7 @@
+@@ -1390,7 +1496,7 @@
      avatar.set_valign(gtk::Align::Center);
      avatar.set_widget_name("avatar");
      avatar.add_css_class("user-avatar-current");
@@ -648,7 +666,7 @@ index 5f175b3..943d766 100644
  
      let initial_display_name = if settings.greeter {
          users
-@@ -1419,22 +1513,30 @@
+@@ -1419,22 +1525,30 @@
          .build();
      entry.set_widget_name("password");
      gtk::prelude::EntryExt::set_alignment(&entry, 0.5);
@@ -695,7 +713,7 @@ index 5f175b3..943d766 100644
  
      let carousel_box_handle = if settings.greeter && users.len() > 1 {
          let n_users = users.len();
-@@ -1657,8 +1759,12 @@
+@@ -1657,8 +1771,12 @@
          form.append(&username);
          Some(carousel_box)
      } else {
@@ -710,7 +728,7 @@ index 5f175b3..943d766 100644
          None
      };
  
-@@ -1697,15 +1803,20 @@
+@@ -1697,15 +1815,20 @@
      let size_group = gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal);
      size_group.add_widget(&spacer);
      size_group.add_widget(&submit);
@@ -735,7 +753,7 @@ index 5f175b3..943d766 100644
          let session_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
          session_box.set_widget_name("session-box");
          session_box.set_halign(gtk::Align::Center);
-@@ -1743,7 +1854,13 @@
+@@ -1743,7 +1866,13 @@
      } else {
          None
      };
@@ -750,7 +768,7 @@ index 5f175b3..943d766 100644
      let physical_caps = Rc::new(Cell::new(false));
      let caps_label = caps.downgrade();
      let physical = physical_caps.clone();
-@@ -1754,8 +1871,10 @@
+@@ -1754,8 +1883,10 @@
      });
      keyboard.set_valign(gtk::Align::End);
      keyboard.set_margin_bottom(16);
@@ -763,7 +781,7 @@ index 5f175b3..943d766 100644
      {
          // The open help clears the keyboard (and its controller capture) out of
          // the way; closing it returns typing to the password.
-@@ -1783,8 +1902,7 @@
+@@ -1783,8 +1914,7 @@
          let content = content.downgrade();
          let padding = layout.padding;
          let scale = layout.keyboard_scale;
@@ -773,7 +791,7 @@ index 5f175b3..943d766 100644
          move |keyboard: &gtk::Box| {
              let active = keyboard.is_visible() && !keyboard.has_css_class("ghost");
              if let Some(content) = content.upgrade() {
-@@ -1825,22 +1943,24 @@
+@@ -1825,22 +1955,24 @@
      keyboard.connect_notify_local(Some("css-classes"), move |keyboard, _| compact(keyboard));
      let weak_keyboard = keyboard.downgrade();
      let strings = settings.clone();
@@ -814,7 +832,7 @@ index 5f175b3..943d766 100644
      let weak_entry = entry.downgrade();
      submit.connect_clicked(move |_| {
          if let Some(e) = weak_entry.upgrade() {
-@@ -1870,11 +1990,33 @@
+@@ -1870,11 +2002,33 @@
      });
      let activity = Rc::new(Cell::new(Instant::now()));
      let key_events = gtk::EventControllerKey::new();
@@ -848,7 +866,7 @@ index 5f175b3..943d766 100644
          activity_key.set(Instant::now());
          physical_caps.set(modifiers.contains(gdk::ModifierType::LOCK_MASK));
          caps.set_visible(
-@@ -1886,6 +2028,21 @@
+@@ -1886,6 +2040,21 @@
          if let Some(form) = weak_form.upgrade() {
              form.set_visible(true);
          }
@@ -870,7 +888,7 @@ index 5f175b3..943d766 100644
          if key == gdk::Key::Escape {
              if let Some(k) = weak_keyboard.upgrade().filter(|k| k.is_visible()) {
                  k.set_visible(false);
-@@ -1943,6 +2100,9 @@
+@@ -1943,6 +2112,9 @@
          if weak_window.upgrade().is_none() || weak_form.upgrade().is_none() {
              return glib::ControlFlow::Break;
          }
@@ -880,7 +898,7 @@ index 5f175b3..943d766 100644
          let is_idle = settings_idle.config.idle_enabled
              && idle_override.get().unwrap_or(
                  settings_idle.config.idle_seconds > 0
-@@ -2058,6 +2218,7 @@
+@@ -2058,6 +2230,7 @@
          bindings,
          preview: settings.preview,
          forced_idle,
